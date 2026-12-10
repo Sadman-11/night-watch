@@ -618,7 +618,7 @@ function parseLeaf(raw, quotes, vstore, issues) {
     const maxCue = has(/\b(?:largest|biggest|highest|maximum|max|greatest|single largest|top)\b/);
     const memoCue = has(/\bmemo\b|\bnote\b/);
     const methodCue = (kinds.has('PASSWORD_RESET') && kinds.size === 1 && !sinceCue && (lastCue || /\bqq\d+qq\b/.test(orig))) || has(/\bmethod\b|\breset (?:by|via|through|using|with|over)\b|\bhow (?:the|their) password was reset\b|\bwas reset (?:by|via|through|using|with|over)\b/);
-    const newDevCue = has(/\bnew device\b|\bdevice (?:it|they|the account) (?:moved|switched|changed) to\b|\b(?:moved|switched|changed) to\b/);
+    const newDevCue = has(/\bmoved (?:the account |it |them |the customer )?(?:over )?(?:to|onto)\b|\bnew device\b|\bdevice (?:it|they|the account) (?:moved|switched|changed) to\b|\b(?:moved|switched|changed) to\b/);
     const realKinds = kinds.size > 0 && !(kinds.size === 1 && kinds.has('TRANSFER') && !win && !sinceCue && !lastCue && !distinctCue && !sumCue && !maxCue);
 
     if ((win || sinceCue || (lastCue && (memoCue || methodCue || newDevCue)) || distinctCue || ((sumCue || maxCue) && win)) && realKinds) {
@@ -727,6 +727,8 @@ function parseLeaf(raw, quotes, vstore, issues) {
       fact = 'event.rail'; op = 'eq'; value = railHit[1];
     } else if (!scalar && !listVals && op === null && modeHit) {
       fact = 'event.entry_mode'; op = 'eq'; value = modeHit[1];
+    } else if (typeHit && op === null && !win && TYPE_WORDS.some(([re]) => re.test(orig))) {
+      fact = 'event.type'; op = 'eq'; value = TYPE_WORDS.find(([re]) => re.test(orig))[1];
     } else {
       for (const [re, f] of E) {
         if (re.test(t) || re.test(orig)) { fact = f; break; }
