@@ -122,7 +122,7 @@ class Session {
         if (!slot) break;
         if (slot.status === 'pending') {
           // a ruleset still compiling (LLM fallback) is only awaited by the first event that needs it
-          if (this.pendingCompile && MONEY_OUT.has(slot.ev.type)) await this.applyPendingCompile(slot.arrived);
+          if (this.pendingCompile && MONEY_OUT.has(slot.ev.type)) await this.applyPendingCompile(this.earliestPending());
           let resp = this.process(slot);
           if (resp && typeof resp.then === 'function') resp = await resp;
           slot.status = 'done';
@@ -165,6 +165,13 @@ class Session {
   clearTimer() {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null; this.timerSeq = null;
+  }
+
+  /** arrival time of the oldest event still waiting for an answer (events queued behind may be older) */
+  earliestPending() {
+    let t = Infinity;
+    for (const sl of this.slots.values()) if (sl.status === 'pending' && sl.arrived < t) t = sl.arrived;
+    return t === Infinity ? Date.now() : t;
   }
 
   async applyPendingCompile(arrived) {
