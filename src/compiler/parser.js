@@ -58,6 +58,17 @@ function protect(s) {
   s = s.replace(/\bmissing or null\b/g, ' is_missing ');
   s = s.replace(/\bor (more|less|fewer|greater|higher|lower|later|earlier|above|below)\b/g, 'or_$1');
   s = s.replace(/\bup to and including\b/g, 'up_to_and_including');
+  const INC = '(?:this|the current)(?: one| event| payment| transfer| cash-?out| card payment| bill payment| transaction)?(?: too| as well| itself)?';
+  s = s.replace(new RegExp(`,\\s*(not counting|excluding|without counting|not including|leaving out)\\s+${INC}\\s*,`, 'g'), ' excl_cur ');
+  s = s.replace(new RegExp(`,?\\s*\\b(not counting|excluding|without counting|not including|leaving out)\\s+${INC}\\b`, 'g'), ' excl_cur ');
+  s = s.replace(new RegExp(`,\\s*(including|counting|together with|along with|plus|as well as|and also)\\s+${INC}\\s*,`, 'g'), ' incl_cur ');
+  s = s.replace(new RegExp(`,?\\s*\\b(including|counting|together with|along with|plus|as well as)\\s+${INC}\\b`, 'g'), ' incl_cur ');
+  s = s.replace(/,\s*(this one (?:included|too|counts|also counts|as well))\s*,/g, ' incl_cur ');
+  s = s.replace(/\bthis one (?:included|too|counts|also counts|as well)\b/g, ' incl_cur ');
+  // verb-phrase kind pairs whose "or" is not a connective
+  s = s.replace(/\b(?:logged in|log in|logins?)\s+or\s+(?:made|sent|did)\s+(?:a\s+|any\s+)?transfers?\b/g, ' kinds_tl ');
+  s = s.replace(/\b(?:made|sent|did)\s+(?:a\s+|any\s+)?transfers?\s+or\s+(?:logged in|log in|logins?)\b/g, ' kinds_tl ');
+  s = s.replace(/\b(?:made|sent|did)\s+(?:a\s+|any\s+)?transfers?\s+or\s+(?:mfs\s+)?cash[- ]?outs?\b/g, ' kinds_tm ');
   s = s.replace(/\b(\d+) (?:to|-) (\d+)\b/g, '$1-$2'); // "18 to 25" (age bands)
   // kinds lists
   s = s.replace(KIND_LIST_RE, (m) => {
@@ -207,9 +218,9 @@ function parseVals(str, quotes) {
 function tokenizeValueLists(s, quotes, store) {
   const put = (op, vals) => ` vl${store.push({ op, vals }) - 1}vl `;
   // empty lists
-  s = s.replace(/\bcontains? any of an empty list[^,.]*?(?:,\s*which is (?:never|always) true)?/g, () => put('contains_any', []));
-  s = s.replace(/\b(?:is |are )?none of an empty list[^,.]*?(?:,\s*which is (?:never|always) true)?/g, () => put('not_in', []));
-  s = s.replace(/\b(?:is |are )?(?:any |exactly )?one of an empty list[^,.]*?(?:,\s*which is (?:never|always) true)?/g, () => put('in', []));
+  s = s.replace(/\bcontains? any of an empty list[^,.]*(?:,\s*which is (?:never|always) true)?/g, () => put('contains_any', []));
+  s = s.replace(/\b(?:is |are )?none of an empty list[^,.]*(?:,\s*which is (?:never|always) true)?/g, () => put('not_in', []));
+  s = s.replace(/\b(?:is |are )?(?:any |exactly )?one of an empty list[^,.]*(?:,\s*which is (?:never|always) true)?/g, () => put('in', []));
   // contains_any
   s = s.replace(new RegExp(`\\bcontains? (?:any|at least one|one or more) of (?:these|the following|the words|the strings|the phrases)?(?: words| strings| phrases| texts| values)?\\s*,?\\s*(?:ignoring case|case[- ]insensitively|regardless of case|in any case)\\s*,?:?\\s*(${VLIST})`, 'g'),
     (_, l) => put('contains_any', parseVals(l, quotes)));
@@ -456,6 +467,8 @@ function detectWindow(t) {
 }
 
 function detectInc(t) {
+  if (/\bexcl_cur\b/.test(t)) return false;
+  if (/\bincl_cur\b/.test(t)) return true;
   if (/\b(?:not counting|excluding|without counting|not including|leaving out|apart from|other than) (?:this|the current)\b/.test(t)) return false;
   if (/\b(?:including|counting|together with|along with|as well as|plus|and also) (?:this|the current)(?: one| event| payment| transfer| cash-?out| card payment| transaction)?\b|\bthis one (?:included|too|counts|as well|also counts)\b|\bup_to_and_including\b|\bincluding it\b|\bincluded\b/.test(t)) return true;
   return null;
@@ -520,11 +533,11 @@ function parseLeaf(raw, quotes, vstore, issues) {
   const win = detectWindow(t);
   if (win) t = cut(t, win.span);
   const inc = detectInc(orig);
-  t = t.replace(/\b(?:not counting|excluding|without counting|not including|including|counting|together with|along with|as well as|plus) (?:this|the current)(?: one| event| payment| transfer| cash-?out| card payment| transaction)?\b|\bthis one (?:included|too|counts|as well|also counts)\b|\bincluding it\b/g, ' ');
+  t = t.replace(/\b(?:incl_cur|excl_cur)\b/g, ' ').replace(/\b(?:not counting|excluding|without counting|not including|including|counting|together with|along with|as well as|plus) (?:this|the current)(?: one| event| payment| transfer| cash-?out| card payment| transaction)?\b|\bthis one (?:included|too|counts|as well|also counts)\b|\bincluding it\b/g, ' ');
 
   let filter = null;
   if (win) {
-    const fm = /\b(?:of|worth|for|each of|amounting to|of amount|with an amount of|with amounts? of)\s+(at least |no less than |at most |no more than )?(\d+)(?:\s*(?:taka|tk))?(?:\s+(or_more|or_less|or_fewer|or_greater|or_lower))?(?:\s+each)?\b/.exec(t);
+    const fm = /(?<=\b(?:kinds_[a-z]+|transfers?|cash[- ]?outs?|card payments?|bill payments?|payments?|charges?|ones)\s+(?:each\s+)?)(?:of|worth|for|amounting to|with an amount of|with amounts? of|that (?:were|was) each)\s+(at least |no less than |at most |no more than )?(\d+)(?:\s*(?:taka|tk))?(?:\s+(or_more|or_less|or_fewer|or_greater|or_lower))?(?:\s+each)?\b/.exec(t);
     if (fm && (fm[1] || fm[3])) {
       const lowWords = /at most|no more than/.test(fm[1] || '') || /less|fewer|lower/.test(fm[3] || '');
       filter = lowWords ? `amount_lte_${fm[2]}` : `amount_gte_${fm[2]}`;
@@ -586,7 +599,7 @@ function parseLeaf(raw, quotes, vstore, issues) {
   if (!fact && has(/\bfirst (?:paid|sent|payment|transfer)|\bfirst time (?:they|the customer|this customer) paid\b|\bfirst seen\b/) && has(/\bdays?\b/)) fact = 'counterparty.first_seen_days';
   if (!fact && has(/\b(?:date|day) (?:on which|when|that)?.*first (?:paid|seen)|\bfirst[- ]seen date\b|\bfirst (?:paid|seen) (?:date|on)\b/)) fact = 'event.counterparty.first_seen';
   if (!fact && has(/\bconfirmed\b|\bfraudster\b|\bknown fraud/)) { fact = 'counterparty.confirmed_fraud'; boolDefault = !has(/\bnot (?:been )?confirmed\b|\bnever (?:been )?confirmed\b/); }
-  if (!fact && has(/\bnever (?:paid|sent|transferred|been paid)|\bhave not paid\b|\bhas not paid\b|\bhad not paid\b|\bhaven't paid\b|\bhasn't paid\b|\bnew payee\b|\bpayee is new\b|\bfirst[- ]time payee\b|\bunknown payee\b|\bpaid (?:this|the|that) payee before\b|\bpayee (?:they|the customer|this customer|he|she) (?:has|have|had) paid before\b|\bpayee (?:is|being) new\b|\bknown payee\b|\bpreviously paid\b/)) {
+  if (!fact && !win && has(/\bnever (?:paid|sent|transferred|been paid)|\bhave not paid\b|\bhas not paid\b|\bhad not paid\b|\bhaven't paid\b|\bhasn't paid\b|\bnew payee\b|\bpayee is new\b|\bfirst[- ]time payee\b|\bunknown payee\b|\bpaid (?:this|the|that) payee before\b|\bpayee (?:they|the customer|this customer|he|she) (?:has|have|had) paid before\b|\bpayee (?:is|being) new\b|\bknown payee\b|\bpreviously paid\b/)) {
     fact = 'counterparty.is_new';
     boolDefault = has(/\bnever\b|\bnot paid\b|\bhaven't\b|\bhasn't\b|\bnew\b|\bfirst[- ]time\b|\bunknown\b/);
   }
@@ -604,7 +617,7 @@ function parseLeaf(raw, quotes, vstore, issues) {
     const sumCue = has(/\b(?:total|sum|summed|add(?:s|ed)? up|combined|altogether|in all|together|aggregate)\b/);
     const maxCue = has(/\b(?:largest|biggest|highest|maximum|max|greatest|single largest|top)\b/);
     const memoCue = has(/\bmemo\b|\bnote\b/);
-    const methodCue = has(/\bmethod\b|\breset (?:by|via|through|using|with|over)\b|\bhow (?:the|their) password was reset\b|\bwas reset (?:by|via|through|using|with|over)\b/);
+    const methodCue = (kinds.has('PASSWORD_RESET') && kinds.size === 1 && !sinceCue && (lastCue || /\bqq\d+qq\b/.test(orig))) || has(/\bmethod\b|\breset (?:by|via|through|using|with|over)\b|\bhow (?:the|their) password was reset\b|\bwas reset (?:by|via|through|using|with|over)\b/);
     const newDevCue = has(/\bnew device\b|\bdevice (?:it|they|the account) (?:moved|switched|changed) to\b|\b(?:moved|switched|changed) to\b/);
     const realKinds = kinds.size > 0 && !(kinds.size === 1 && kinds.has('TRANSFER') && !win && !sinceCue && !lastCue && !distinctCue && !sumCue && !maxCue);
 
@@ -614,15 +627,21 @@ function parseLeaf(raw, quotes, vstore, issues) {
       if (win) {
         if (distinctCue) {
           measure = 'distinct';
-          if (has(/\bagents?\b/)) field = 'agent_id';
-          else if (has(/\b(?:customers?|people|persons?|users?|individuals?)\b/)) field = 'customer.id';
-          else if (has(/\bdevices?\b|\bphones?\b/)) field = 'device_id';
+          const dm = /\b(?:different|distinct|unique|separate)\s+(?:mfs\s+|sending\s+|paying\s+|source\s+)?(\w+)/.exec(orig);
+          const noun = dm ? dm[1] : '';
+          if (/^agents?$/.test(noun)) field = 'agent_id';
+          else if (/^(?:customers?|people|persons?|users?|individuals?|clients?)$/.test(noun)) field = 'customer.id';
+          else if (/^(?:devices?|phones?|handsets?)$/.test(noun)) field = 'device_id';
+          else if (/^(?:accounts?|senders?|payers?)$/.test(noun)) field = 'account_id';
+          else if (has(/\bagents?\b/)) field = 'agent_id';
+          else if (has(/\bdevices?\b|\bphones?\b/) && !has(/\b(?:this|the same|that) (?:device|phone)\b/)) field = 'device_id';
+          else if (has(/\b(?:customers?|people|persons?)\b/) && has(/\b(?:this|the same|that) (?:device|phone)\b/)) field = 'customer.id';
           else if (has(/\baccounts?\b|\bsenders?\b|\bpayers?\b/)) field = 'account_id';
           else confident = false;
         } else if (sumCue) measure = 'sum';
         else if (maxCue) measure = 'max';
         else measure = 'count';
-      } else if (sinceCue && !(lastCue && (memoCue || methodCue || (newDevCue && !sinceCue)))) {
+      } else if (sinceCue && !(memoCue || methodCue)) {
         measure = 'since';
       } else {
         measure = 'last';
@@ -674,6 +693,7 @@ function parseLeaf(raw, quotes, vstore, issues) {
       [/\bpayee(?:'s)? name\b|\bpayee is (?:called|named)\b|\bname of the payee\b|\bnamed?\b/, 'event.counterparty.name'],
       [/\bpayee(?:'s)? account\b|\bpayee account\b|\baccount of the payee\b|\b(?:sent|paid|going) to account\b|\bpayee is\b|\bpayee\b|\bcounterparty\b/, 'event.counterparty.account_id'],
       [/\bagent\b/, 'event.agent_id'],
+      [/\bbill(?:er)? (?:category|type|kind)\b|\bkind of bill\b|\btype of bill\b|\bbiller\b|\bbill is (?:for|a)\b/, 'event.biller_category'],
       [/\bmerchant(?:'s)? (?:category|type|kind)\b|\bcategory\b|\bwhat the merchant sells\b|\bmerchant sells\b|\bkind of (?:merchant|shop|store)\b|\btype of (?:merchant|shop|store)\b/, 'event.merchant.category'],
       [/\bmerchant(?:'s)? country\b|\bcountry\b.*\bmerchant\b|\bmerchant\b.*\bcountry\b|\bmerchant is (?:based|located|registered) in\b|\bforeign merchant\b/, 'event.merchant.country'],
       [/\bmerchant\b/, 'event.merchant.id'],
