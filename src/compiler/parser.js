@@ -12,6 +12,28 @@
  */
 const { FEATURES } = require('../features');
 
+// ---- fact types, for a sanity check on each compiled leaf
+const BOOL_FACTS = new Set(['counterparty.is_new', 'counterparty.confirmed_fraud', 'txn.geo_is_home']);
+const NUM_FACTS = new Set(['account.balance', 'txn.hour', 'txn.amount_pct_of_monthly_avg', 'counterparty.first_seen_days',
+  'counterparty.mins_since_beneficiary_add', 'event.amount', 'event.customer.account_age_days', 'event.customer.last_active_days',
+  'event.customer.avg_monthly_out']);
+const NUM_MEASURES = new Set(['count', 'distinct', 'sum', 'max', 'since']);
+function factKind(fact) {
+  if (BOOL_FACTS.has(fact)) return 'bool';
+  if (NUM_FACTS.has(fact)) return 'num';
+  const f = require('../features').FEATURES[fact];
+  if (f && NUM_MEASURES.has(f.measure)) return 'num';
+  return null; // strings, event fields, 'last' features, undefined.*: not checked
+}
+function typeFits(fact, op, value) {
+  const k = factKind(fact);
+  if (!k || op === 'is_missing') return true;
+  const vals = Array.isArray(value) ? value : [value];
+  if (k === 'bool') return (op === 'eq' || op === 'neq') && typeof value === 'boolean';
+  if (op === 'contains_any') return false;
+  return vals.every((v) => typeof v === 'number');
+}
+
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
@@ -801,6 +823,8 @@ function parseLeaf(raw, quotes, vstore, issues) {
   }
 
   if (fact.startsWith('undefined.')) confident = confident && !fact.endsWith('unknown');
+  // type sanity: a leaf whose value cannot fit its fact was mis-read (e.g. "new payee ... of 20000 Taka or more")
+  if (confident && !typeFits(fact, op, value)) { confident = false; issues.push(`type mismatch: ${fact} ${op} ${JSON.stringify(value)}`); }
   if (!confident) issues.push(`unsure leaf "${raw}" -> ${fact}`);
   return { leaf: { fact, op, value: value === undefined ? null : value }, confident };
 }
