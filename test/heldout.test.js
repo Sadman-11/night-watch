@@ -60,6 +60,8 @@ const cases = [
   [`If the account has made 2 or more ${OUT} in the 15 minutes before this one, and the customer's SIM was swapped 120 minutes ago or less, decline it as an account takeover ${K}`, all(L('f.out_count_15m', 'gte', 2), L('f.mins_since_sim_swap', 'lte', 120))],
 ];
 
+module.exports = { cases };
+if (require.main === module) {
 let ok = 0, unsure = 0, wrong = 0;
 for (const [text, exp] of cases) {
   const r = parseRule(text);
@@ -70,3 +72,4 @@ for (const [text, exp] of cases) {
 }
 console.log(`heldout: ${ok} right, ${unsure} unsure, ${wrong} confident-but-wrong of ${cases.length}`);
 process.exitCode = wrong ? 1 : 0;
+}

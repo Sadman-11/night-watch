@@ -92,6 +92,7 @@ class Session {
     this.holdsUsed = new Map(); // "YYYY-MM-DDTHH" -> count
     this.confirmedFraud = new Set();
     this.ended = false;
+    this.pendingCompile = null;
   }
 
   newSlot(ev, key) {
@@ -118,6 +119,8 @@ class Session {
         const slot = this.slots.get(this.nextSeq);
         if (!slot) break;
         if (slot.status === 'pending') {
+          // a ruleset still compiling (LLM fallback) is only awaited by the first event that needs it
+          if (this.pendingCompile && MONEY_OUT.has(slot.ev.type)) await this.applyPendingCompile();
           let resp = this.process(slot);
           if (resp && typeof resp.then === 'function') resp = await resp;
           slot.status = 'done';
@@ -162,19 +165,31 @@ class Session {
     this.timer = null; this.timerSeq = null;
   }
 
+  async applyPendingCompile() {
+    const p = this.pendingCompile;
+    const c = await p;
+    if (this.pendingCompile === p) { this.ruleset = c.runtime; this.pendingCompile = null; }
+  }
+
+  /** start using a ruleset; compilation may still be running (its answer is always the plain ACK) */
+  setPendingRuleset(compilePromise, seq, version) {
+    const p = compilePromise.then((c) => {
+      this.rulesetHistory.push({ seq, version, ok: c.ok, diag: c.diag });
+      if (this.pendingCompile === p) { this.ruleset = c.runtime; this.pendingCompile = null; }
+      return c;
+    });
+    this.pendingCompile = p;
+  }
+
   // ---- processing (in seq order) ------------------------------------------
   process(slot) {
     const ev = slot.ev;
     const entry = { seq: ev.seq, type: ev.type, t: parseTs(ev.ts), ev };
     if (ev.type === 'RULES_UPDATE') {
-      return slot.compile.then((c) => {
-        this.history.push({ seq: ev.seq, type: ev.type, t: entry.t, ev: { type: ev.type, ts: ev.ts } });
-        this.processed.set(ev.seq, { type: ev.type });
-        this.rulesetHistory.push({ seq: ev.seq, version: ev.rules.version, ok: c.ok, diag: c.diag });
-        if (!c.ok) return err(422, 'COMPILATION_FAILED');
-        this.ruleset = c.runtime;
-        return ok(ACK());
-      });
+      this.setPendingRuleset(slot.compile, ev.seq, ev.rules.version);
+      this.history.push({ seq: ev.seq, type: ev.type, t: entry.t, ev: { type: ev.type, ts: ev.ts } });
+      this.processed.set(ev.seq, { type: ev.type });
+      return ok(ACK());
     }
     let resp;
     if (MONEY_IN.has(ev.type)) resp = this.moneyIn(ev);
@@ -332,13 +347,11 @@ async function decide(ev) {
     sessions.set(ev.session_id, s);
     const slot = s.newSlot(ev, key);
     s.nextSeq = 2;
-    const c = await compileToRuntime(ev.config.rules, { session: s.id, seq: 1 });
-    s.rulesetHistory.push({ seq: 1, version: ev.config.rules.version, ok: c.ok, diag: c.diag });
-    s.ruleset = c.runtime; // on failure: no rules, default only
+    s.setPendingRuleset(compileToRuntime(ev.config.rules, { session: s.id, seq: 1 }), 1, ev.config.rules.version);
     s.history.push({ seq: 1, type: ev.type, t: parseTs(ev.ts), ev: { type: ev.type, ts: ev.ts } });
     s.processed.set(1, { type: ev.type });
     slot.status = 'done';
-    slot.response = c.ok ? ok(ACK()) : err(422, 'COMPILATION_FAILED');
+    slot.response = ok(ACK());
     slot.ev = null;
     slot.resolve(slot.response);
     s.drain(); // in case anything was (illegally) sent early

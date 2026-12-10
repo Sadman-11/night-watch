@@ -1,17 +1,23 @@
 'use strict';
 /**
- * Optional LLM fallback (Google Gemini) for rule texts the deterministic parser is not sure about.
- * Enabled only when GEMINI_API_KEY is set. Never logs the key.
+ * Optional LLM fallback for rule texts the deterministic parser is not sure about.
+ * Keys are read from the environment only and are never logged.
  *
- *   GEMINI_API_KEY   required to enable
- *   GEMINI_MODEL     default "gemini-2.5-flash"
- *   LLM_TIMEOUT_MS   default 5000 (a ruleset must be answered within 8 s)
+ *   POLLINATIONS_API_KEY  enables Pollinations (OpenAI-compatible, gen.pollinations.ai)   [preferred]
+ *   POLLINATIONS_MODEL    default inception/mercury-3 (141/141 on our suites, p50 4.2 s; see scripts/llm-bench.js)
+ *   GEMINI_API_KEY        enables Google Gemini (used if no Pollinations key)
+ *   GEMINI_MODEL          default "gemini-2.5-flash"
+ *   LLM_TIMEOUT_MS        default 6000 (compilation runs in the background; the first money event
+ *                         after a new ruleset waits for it and must still answer within 8 s)
  */
 const { FEATURES, BUILTINS } = require('../features');
 
-const KEY = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
-const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-const TIMEOUT = +(process.env.LLM_TIMEOUT_MS || 5000);
+const POLL_KEY = process.env.POLLINATIONS_API_KEY || '';
+const GEM_KEY = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
+const PROVIDER = POLL_KEY ? 'pollinations' : GEM_KEY ? 'gemini' : 'none';
+let MODEL = PROVIDER === 'pollinations' ? (process.env.POLLINATIONS_MODEL || 'inception/mercury-3')
+  : (process.env.GEMINI_MODEL || 'gemini-2.5-flash');
+const TIMEOUT = +(process.env.LLM_TIMEOUT_MS || 6000);
 
 const EVENT_FIELDS = [
   'event.type', 'event.amount', 'event.account_id', 'event.customer.id', 'event.customer.segment', 'event.customer.age_band',
@@ -62,7 +68,7 @@ function prompt() {
   return PROMPT;
 }
 
-const enabled = () => !!KEY;
+const enabled = () => PROVIDER !== 'none';
 
 const VALID_OPS = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'not_in', 'contains_any', 'is_missing']);
 function validCond(c, depth = 0) {
@@ -76,36 +82,57 @@ function validCond(c, depth = 0) {
   return known;
 }
 
-async function llmCompile(text) {
-  if (!KEY) return null;
+async function callGemini(text, signal) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(MODEL)}:generateContent`;
+  const body = {
+    systemInstruction: { parts: [{ text: prompt() }] },
+    contents: [{ role: 'user', parts: [{ text }] }],
+    generationConfig: { temperature: 0, responseMimeType: 'application/json' },
+  };
+  if (/2\.5-flash/.test(MODEL)) body.generationConfig.thinkingConfig = { thinkingBudget: +(process.env.GEMINI_THINKING || 0) };
+  const res = await fetch(url, { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': GEM_KEY }, body: JSON.stringify(body) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`);
+  const j = await res.json();
+  const c = j && j.candidates && j.candidates[0];
+  return c && c.content && c.content.parts ? c.content.parts.map((p) => p.text || '').join('') : '';
+}
+
+async function callPollinations(text, signal, model) {
+  const body = {
+    model: model || MODEL,
+    messages: [{ role: 'system', content: prompt() }, { role: 'user', content: text }],
+  };
+  if (!/^anthropic\/|^meta\/muse/.test(body.model)) body.response_format = { type: 'json_object' };
+  if (process.env.POLLINATIONS_REASONING) body.reasoning_effort = process.env.POLLINATIONS_REASONING;
+  const res = await fetch('https://gen.pollinations.ai/v1/chat/completions', {
+    method: 'POST', signal,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${POLL_KEY}` },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`);
+  const j = await res.json();
+  return j && j.choices && j.choices[0] && j.choices[0].message ? j.choices[0].message.content || '' : '';
+}
+
+function extractJson(out) {
+  const t = String(out).replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/, '').trim();
+  try { return JSON.parse(t); } catch (_) { /* fall through */ }
+  const a = t.indexOf('{'), b = t.lastIndexOf('}');
+  return a >= 0 && b > a ? JSON.parse(t.slice(a, b + 1)) : null;
+}
+
+/** opts: { model, timeoutMs } (used by the benchmark) */
+async function llmCompile(text, opts = {}) {
+  if (PROVIDER === 'none') return null;
+  const model = opts.model || MODEL;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT);
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs || TIMEOUT);
+  let out = '';
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(MODEL)}:generateContent`;
-    const body = {
-      systemInstruction: { parts: [{ text: prompt() }] },
-      contents: [{ role: 'user', parts: [{ text }] }],
-      generationConfig: { temperature: 0, responseMimeType: 'application/json' },
-    };
-    if (/2\.5-flash/.test(MODEL)) body.generationConfig.thinkingConfig = { thinkingBudget: +(process.env.GEMINI_THINKING || 0) };
-    const res = await fetch(url, {
-      method: 'POST', signal: ctrl.signal,
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': KEY },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      let msg = '';
-      try { msg = (await res.text()).slice(0, 300); } catch (_) { /* ignore */ }
-      console.error(`gemini ${MODEL} HTTP ${res.status}: ${msg}`);
-      return null;
-    }
-    const j = await res.json();
-    const out = j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts
-      && j.candidates[0].content.parts.map((p) => p.text || '').join('');
-    if (!out) return null;
-    const r = JSON.parse(out.replace(/^```(?:json)?|```$/g, '').trim());
+    out = PROVIDER === 'pollinations' ? await callPollinations(text, ctrl.signal, model) : await callGemini(text, ctrl.signal);
+    const r = extractJson(out);
     if (!r || !validCond(r.when) || !r.then || !['APPROVE', 'HOLD', 'DECLINE'].includes(r.then.decision)) {
-      console.error(`gemini ${MODEL}: invalid rule JSON: ${String(out).slice(0, 300)}`);
+      console.error(`llm ${PROVIDER}/${model}: invalid rule JSON: ${String(out).slice(0, 300)}`);
       return null;
     }
     return {
@@ -114,11 +141,11 @@ async function llmCompile(text) {
       stop: r.stop === true,
     };
   } catch (e) {
-    console.error(`gemini ${MODEL}: ${e && e.name === 'AbortError' ? 'timeout' : (e && e.message)}`);
+    console.error(`llm ${PROVIDER}/${model}: ${e && e.name === 'AbortError' ? 'timeout' : (e && e.message)}`);
     return null;
   } finally {
     clearTimeout(timer);
   }
 }
 
-module.exports = { llmCompile, enabled, MODEL };
+module.exports = { llmCompile, enabled, get MODEL() { return MODEL; }, PROVIDER };

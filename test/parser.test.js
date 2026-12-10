@@ -218,6 +218,8 @@ const cases = [
     all(L('event.customer.last_active_days', 'gte', 180), L('event.amount', 'gte', 10000), any(L('event.rail', 'eq', 'NPSB'), L('event.type', 'eq', 'MFS_CASHOUT'))), T('HOLD', 'DORMANT_REACTIVATION'), false],
 ];
 
+module.exports = { cases };
+if (require.main === module) {
 let pass = 0, fail = 0;
 const strip = (c) => JSON.parse(JSON.stringify(c));
 for (const [text, when, then, stop] of cases) {
@@ -238,3 +240,4 @@ for (const [text, when, then, stop] of cases) {
 }
 console.log(`parser: ${pass} passed, ${fail} failed`);
 process.exitCode = fail ? 1 : 0;
+}
