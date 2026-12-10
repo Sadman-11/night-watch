@@ -85,6 +85,18 @@ function protect(s) {
   s = s.replace(new RegExp(`,?\\s*\\b(not counting|excluding|without counting|not including|leaving out)\\s+${INC}\\b`, 'g'), ' excl_cur ');
   s = s.replace(new RegExp(`,\\s*(including|counting|together with|along with|plus|as well as|and also)\\s+${INC}\\s*,`, 'g'), ' incl_cur ');
   s = s.replace(new RegExp(`,?\\s*\\b(including|counting|together with|along with|plus|as well as)\\s+${INC}\\b`, 'g'), ' incl_cur ');
+  // a window/scope qualifier set off by commas inside one aggregate clause:
+  // "the sum of transfers to new payees, from the same account in the 90 minutes before this one, is 40000 or more"
+  const AGG = /\b(?:sum|total|count|number|how many|amounts?|transfers|payments|cash-?outs|logins|attempts|kinds_[a-z]+)\b/;
+  const CMPV = '(?:is|are|was|were|comes? to|adds? up to|reach(?:es)?|totals?|exceeds?|amounts? to|goes? (?:over|above|past))\\b';
+  s = s.replace(new RegExp(`,\\s*((?:from|on|in|within|over|during|across|for|out of)\\s[^,]{0,120}?)\\s*,\\s*(?=${CMPV})`, 'g'), (m, q, off, all) => {
+    const before = all.slice(0, off).split(',').pop();
+    return AGG.test(before) ? ` ${q} ` : m;
+  });
+  s = s.replace(new RegExp(`,\\s*((?:from|on|in|within|over|during)\\s[^,]{0,120}?\\b(?:minutes?|hours?|before this one)\\b[^,]{0,40}?)\\s+(?=${CMPV})`, 'g'), (m, q, off, all) => {
+    const before = all.slice(0, off).split(',').pop();
+    return AGG.test(before) ? ` ${q} ` : m;
+  });
   s = s.replace(/,\s*(this one (?:included|too|counts|also counts|as well))\s*,/g, ' incl_cur ');
   s = s.replace(/\bthis one (?:included|too|counts|also counts|as well)\b/g, ' incl_cur ');
   // verb-phrase kind pairs whose "or" is not a connective

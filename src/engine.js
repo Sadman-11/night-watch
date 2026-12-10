@@ -280,8 +280,10 @@ class Session {
     } else {
       if (DECISION_POLICY === 'first') decision = matched[0].then.decision;
       else decision = matched.reduce((d, r) => (SEV[r.then.decision] > SEV[d] ? r.then.decision : d), matched[0].then.decision);
+      // reason_codes come only from matched rules whose decision is the winning one
       reasons = [];
       for (const r of matched) {
+        if (r.then.decision !== decision) continue;
         const rc = r.then.reason;
         if (rc && rc !== 'NONE' && !reasons.includes(rc)) reasons.push(rc);
       }

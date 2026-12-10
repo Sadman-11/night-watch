@@ -153,6 +153,19 @@ function night({ rules = [], def = { decision: 'APPROVE', reason: 'NONE' }, acco
 
   // ------------------------------------------------------------------ freeze, frozen, confirmed fraud, stop, priority
   {
+    // organizer clarification: reason_codes only from matched rules whose decision won
+    const N = night({ rules: [
+      { id: 'R-1', priority: 10, text: 'If the amount is 70000 Taka or more, hold it for the analysts as mule activity, and keep checking the rest.' },
+      { id: 'R-2', priority: 20, text: 'If the amount is 80000 Taka or more, decline it as an account takeover and keep checking the rest.' },
+      { id: 'R-3', priority: 30, text: 'If the amount is 60000 Taka or more, hold it for the analysts as a social engineering scam, and keep checking the rest.' },
+    ] });
+    await N.start();
+    let r = await decide(N.transfer('A-1', 85000, {}, 1));
+    check('reasons only from winning decision', r.body.decision === 'DECLINE' && JSON.stringify(r.body.matched_rules) === '["R-1","R-2","R-3"]' && JSON.stringify(r.body.reason_codes) === '["ACCOUNT_TAKEOVER"]', r.body);
+    r = await decide(N.transfer('A-1', 75000, {}, 2));
+    check('two HOLD reasons kept in order', r.body.decision === 'HOLD' && JSON.stringify(r.body.reason_codes) === '["MULE_ACTIVITY","SOCIAL_ENGINEERING_SCAM"]', r.body);
+  }
+  {
     const N = night({ rules: [
       { id: 'R-B', priority: 10, text: 'If the payee has been confirmed as a fraudster by the analysts, decline it as mule activity, freeze the account, and don\'t check any further rules.' },
       { id: 'R-A', priority: 10, text: 'If the amount is 70000 Taka or more, hold it for the analysts as an account takeover, and keep checking the rest.' },
