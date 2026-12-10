@@ -161,7 +161,7 @@ function isolateCondition(s, issues) {
   const conds = [];
   for (const sen of sentences) {
     const heads = outcomeHeads(sen);
-    const im = INTRO_RE.exec(sen);
+    const im = /^(should|suppose|assuming|given that)\b/.exec(sen) || INTRO_RE.exec(sen);
     let cond = '';
     if (im) {
       const start = im.index + im[0].length;
@@ -685,13 +685,14 @@ function parseLeaf(raw, quotes, vstore, issues) {
       [/\blast active\b|\binactive\b|\blast activity\b|\bactive before tonight\b|\bdormant\b|\bsince (?:the customer|they) (?:was|were) last\b|\bidle\b/, 'event.customer.last_active_days'],
       [/\baverage monthly\b|\bmonthly average\b|\baverage outgoing\b|\bper month\b|\bmonthly outgoing\b|\bmonthly spend/, 'event.customer.avg_monthly_out'],
       [/\bhome (?:city|district|geo|town|area|location)\b|\busual (?:city|district|place|area|location)\b/, 'HOME'],
-      [/\bcustomer(?:'s)? (?:id|identifier|number)\b/, 'event.customer.id'],
+      [/\bcustomer(?:'s)? (?:id|identifier|number)\b|^the customer is qq\d+qq$/, 'event.customer.id'],
       [/\brail\b|\bnpsb\b|\bbeftn\b|\brtgs\b|\binternal\b/, 'event.rail'],
       [/\bmemo\b|\bnote\b|\bmessage\b|\bthe customer wrote\b|\bwritten\b|\breference text\b/, 'event.memo'],
       [/\bbeneficiar(?:y|ies)(?:'s)? (?:account|bank|name)|\bsaved payee(?:'s)? (?:account|bank|name)|\b(?:account|bank|name) (?:of )?(?:the )?(?:beneficiary|saved payee)/, 'BENEF'],
       [/\bpayee(?:'s)? bank\b|\bbank of the payee\b|\bpayee banks?\b|\bpayee is (?:at|with)\b|\bthe bank\b|\bbank\b/, 'event.counterparty.bank'],
       [/\bpayee(?:'s)? name\b|\bpayee is (?:called|named)\b|\bname of the payee\b|\bnamed?\b/, 'event.counterparty.name'],
       [/\bpayee(?:'s)? account\b|\bpayee account\b|\baccount of the payee\b|\b(?:sent|paid|going) to account\b|\bpayee is\b|\bpayee\b|\bcounterparty\b/, 'event.counterparty.account_id'],
+      [/\b(?:customer's|their|the customer's own|own|source|sending|the) account(?: id| number)?(?: is| equals| is equal to| is one of| is none of)?\s*(?:qq\d+qq|vl\d+vl)|\baccount id\b/, 'event.account_id'],
       [/\bagent\b/, 'event.agent_id'],
       [/\bbill(?:er)? (?:category|type|kind)\b|\bkind of bill\b|\btype of bill\b|\bbiller\b|\bbill is (?:for|a)\b/, 'event.biller_category'],
       [/\bmerchant(?:'s)? (?:category|type|kind)\b|\bcategory\b|\bwhat the merchant sells\b|\bmerchant sells\b|\bkind of (?:merchant|shop|store)\b|\btype of (?:merchant|shop|store)\b/, 'event.merchant.category'],
@@ -733,6 +734,20 @@ function parseLeaf(raw, quotes, vstore, issues) {
       for (const [re, f] of E) {
         if (re.test(t) || re.test(orig)) { fact = f; break; }
       }
+      // a leaf linked only through a generic word is not trusted (it goes to the LLM when one is configured)
+      const STRONG = {
+        'event.geo': /\bgeo\b|\bcity\b|\bdistrict\b|\blocation\b|\bplace\b|\bwhere\b|\btown\b/,
+        'event.counterparty.account_id': /\bpayee(?:'s)? account\b|\bpayee account\b|\baccount of the payee\b|\b(?:sent|paid|going) to account\b|\bcounterparty\b|\bpayee is qq\d+qq/,
+        'event.counterparty.bank': /\bpayee(?:'s)? bank\b|\bbank of the payee\b|\bpayee banks?\b|\bpayee is (?:at|with)\b|\bpayee'?s? bank\b/,
+        'event.counterparty.name': /\bpayee(?:'s)? name\b|\bpayee is (?:called|named)\b|\bname of the payee\b/,
+        'event.card_id': /\bcard(?:'s)? (?:id|used|number)\b|\bcard used\b|\bthe card is\b|\bcard qq\d+qq/,
+        'event.biller_category': /\bbill(?:er)? (?:category|type|kind)\b|\bkind of bill\b|\btype of bill\b|\bbiller\b|\bbill is (?:for|a)\b/,
+        'event.source': /\bsalary\b|\bwho paid\b|\bemployer\b/,
+        'event.source_country': /\bsource country\b|\bremittance\b|\bcame from\b|\bfrom abroad\b/,
+        'event.merchant.id': /\bmerchant(?:'s)? (?:id|identifier)\b|\bmerchant is qq\d+qq|\bthe merchant is\b/,
+        'event.memo': /\bmemo\b|\bnote\b/,
+      };
+      if (STRONG[fact] && !STRONG[fact].test(orig)) { confident = false; }
       if (fact === 'HOME') {
         // "made in the customer's home city" (txn.geo_is_home) vs "the customer's home city is "X"" (home_geo)
         if (scalar && scalar.k === 'str' || (listVals && listVals.some((x) => x.k === 'str'))) fact = 'event.customer.home_geo';

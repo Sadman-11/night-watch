@@ -93,19 +93,28 @@ async function llmCompile(text) {
       headers: { 'content-type': 'application/json', 'x-goog-api-key': KEY },
       body: JSON.stringify(body),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      let msg = '';
+      try { msg = (await res.text()).slice(0, 300); } catch (_) { /* ignore */ }
+      console.error(`gemini ${MODEL} HTTP ${res.status}: ${msg}`);
+      return null;
+    }
     const j = await res.json();
     const out = j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts
       && j.candidates[0].content.parts.map((p) => p.text || '').join('');
     if (!out) return null;
     const r = JSON.parse(out.replace(/^```(?:json)?|```$/g, '').trim());
-    if (!r || !validCond(r.when) || !r.then || !['APPROVE', 'HOLD', 'DECLINE'].includes(r.then.decision)) return null;
+    if (!r || !validCond(r.when) || !r.then || !['APPROVE', 'HOLD', 'DECLINE'].includes(r.then.decision)) {
+      console.error(`gemini ${MODEL}: invalid rule JSON: ${String(out).slice(0, 300)}`);
+      return null;
+    }
     return {
       when: r.when,
       then: { decision: r.then.decision, reason: typeof r.then.reason === 'string' ? r.then.reason : 'NONE', freeze: r.then.decision === 'DECLINE' && r.then.freeze === true },
       stop: r.stop === true,
     };
-  } catch (_) {
+  } catch (e) {
+    console.error(`gemini ${MODEL}: ${e && e.name === 'AbortError' ? 'timeout' : (e && e.message)}`);
     return null;
   } finally {
     clearTimeout(timer);

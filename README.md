@@ -13,7 +13,7 @@ node test/replay.js http://127.0.0.1:8080 test/fixtures/night0.json   # Night 0,
 node test/stress.js http://127.0.0.1:8080 200 32 1500                  # load + order-independence
 ```
 
-Requires Node.js ≥ 22. There are no npm dependencies.
+Requires Node.js ≥ 24 (strict integer checks use JSON source-text access). There are no npm dependencies.
 
 ### Deploy (Docker)
 
