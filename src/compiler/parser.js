@@ -169,6 +169,16 @@ function isolateCondition(s, issues) {
       cond = sen.slice(start, end === undefined ? sen.length : end);
     } else if (heads.length === 0) {
       cond = sen;
+    } else if (sen.indexOf(':') > heads[0]) {
+      // "<outcome said inside a header>: A, B and C" e.g. "two things together make this a hold ...: A, and B"
+      const colon = sen.indexOf(':');
+      const header = sen.slice(0, colon);
+      const after = sen.slice(colon + 1);
+      const endH = outcomeHeads(after).find((p) => p > 0);
+      const body = after.slice(0, endH === undefined ? after.length : endH);
+      const cm = /\b(two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:things|conditions|checks|signs|facts)\b/.exec(header);
+      const isAny = /\b(?:any|at least one|one or more|either)\b/.test(header);
+      cond = (isAny ? 'any one of these: ' : cm ? `${cm[1]} things: ` : 'all of these: ') + body;
     } else {
       // no introducer: take the text before the outcome, if any
       const before = sen.slice(0, heads[0]);
