@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: night-watch
+    runtime: docker
+    plan: starter        # free plan sleeps after 15 min idle; use an always-on plan for the 48 h window
+    healthCheckPath: /health
+    autoDeploy: false
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false      # set in the dashboard (optional)
+      - key: TRACK_TOKEN
+        sync: false      # secret for GET /track/sessions?token=...

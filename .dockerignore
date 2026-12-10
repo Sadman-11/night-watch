@@ -1,0 +1,7 @@
+node_modules
+test
+track
+*.pdf
+*.zip
+problem_set
+.git
