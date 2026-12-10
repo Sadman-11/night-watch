@@ -27,7 +27,7 @@ async function bench(model) {
     while (q.length) {
       const c = q.shift();
       const t0 = Date.now();
-      const r = await llmCompile(c.t, { model, timeoutMs: 20000 });
+      const r = await llmCompile(c.t, { model, timeoutMs: 20000, fallback: process.env.BENCH_FALLBACK ? undefined : '' });
       lat.push(Date.now() - t0);
       if (!r) { failed++; continue; }
       const whenOk = c.w === null || c.w === 'UNDEF' ? /undefined/.test(JSON.stringify(r.when)) : norm(r.when) === norm(c.w);

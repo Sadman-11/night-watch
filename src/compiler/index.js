@@ -15,8 +15,25 @@ const MODE = (process.env.COMPILER_MODE || 'hybrid').toLowerCase();
 const LOG = process.env.LOG_COMPILE !== '0';
 const cache = new Map(); // text -> { when, then, stop, source, issues }
 
-async function compileText(text) {
-  if (cache.has(text)) return cache.get(text);
+const inflight = new Map(); // text -> Promise (several nights with the same text share one LLM call)
+
+function compileText(text) {
+  if (cache.has(text)) return Promise.resolve(cache.get(text));
+  if (inflight.has(text)) return inflight.get(text);
+  const p = compileTextUncached(text).finally(() => inflight.delete(text));
+  inflight.set(text, p);
+  return p;
+}
+
+/** parser-only reading, synchronous; used when an LLM answer would come too late */
+function quickText(text) {
+  const c = cache.get(text);
+  if (c) return c;
+  const det = parseRule(text);
+  return { when: det.when, then: det.then, stop: det.stop, source: 'parser', confident: det.confident };
+}
+
+async function compileTextUncached(text) {
   const det = parseRule(text);
   let out = { when: det.when, then: det.then, stop: det.stop, source: 'parser', confident: det.confident, issues: det.issues };
   const useLlm = llm.enabled() && (MODE === 'llm' || (MODE === 'hybrid' && !det.confident));
@@ -52,4 +69,17 @@ async function compileRuleset(rs) {
   }
 }
 
-module.exports = { compileRuleset, compileText, parseRule };
+function quickRuleset(rs) {
+  const rules = Array.isArray(rs && rs.rules) ? rs.rules : [];
+  return {
+    ok: true,
+    rules: rules.map((r) => {
+      const base = { id: String(r.id), priority: typeof r.priority === 'number' ? r.priority : 0, enabled: r.enabled === true };
+      if (!base.enabled) return Object.assign(base, { when: { any: [] }, then: { decision: 'APPROVE', reason: 'NONE', freeze: false }, stop: false, source: 'disabled' });
+      const c = quickText(typeof r.text === 'string' ? r.text : '');
+      return Object.assign(base, { when: c.when, then: c.then, stop: c.stop, source: c.source, confident: c.confident });
+    }),
+  };
+}
+
+module.exports = { compileRuleset, quickRuleset, compileText, parseRule };

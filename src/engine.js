@@ -11,7 +11,9 @@ const { parseTs, hourKey, canonical, cmpCodepoint } = require('./util');
 const { validateEvent, TYPE_FIELDS, MONEY_IN, MONEY_OUT } = require('./validate');
 const { evalCond, collectFacts } = require('./evaluate');
 const { isKnownFact, typed } = require('./features');
-const { compileRuleset } = require('./compiler');
+const { compileRuleset, quickRuleset } = require('./compiler');
+// an event never waits for an LLM compile beyond this many ms after it arrived (grader timeout is 8 s)
+const COMPILE_WAIT_MS = +(process.env.COMPILE_WAIT_MS || 6800);
 const tracker = require('./tracker');
 
 const DECISION_POLICY = (process.env.DECISION_POLICY || 'severity').toLowerCase(); // severity | first
@@ -96,7 +98,7 @@ class Session {
   }
 
   newSlot(ev, key) {
-    const slot = { seq: ev.seq, key, ev, status: 'pending', response: null };
+    const slot = { seq: ev.seq, key, ev, status: 'pending', response: null, arrived: Date.now() };
     slot.promise = new Promise((res) => { slot.resolve = res; });
     if (ev.type === 'RULES_UPDATE') {
       slot.compile = compileToRuntime(ev.rules, { session: this.id, seq: ev.seq });
@@ -120,7 +122,7 @@ class Session {
         if (!slot) break;
         if (slot.status === 'pending') {
           // a ruleset still compiling (LLM fallback) is only awaited by the first event that needs it
-          if (this.pendingCompile && MONEY_OUT.has(slot.ev.type)) await this.applyPendingCompile();
+          if (this.pendingCompile && MONEY_OUT.has(slot.ev.type)) await this.applyPendingCompile(slot.arrived);
           let resp = this.process(slot);
           if (resp && typeof resp.then === 'function') resp = await resp;
           slot.status = 'done';
@@ -165,14 +167,27 @@ class Session {
     this.timer = null; this.timerSeq = null;
   }
 
-  async applyPendingCompile() {
+  async applyPendingCompile(arrived) {
     const p = this.pendingCompile;
-    const c = await p;
-    if (this.pendingCompile === p) { this.ruleset = c.runtime; this.pendingCompile = null; }
+    const left = arrived + COMPILE_WAIT_MS - Date.now();
+    let timer;
+    const late = new Promise((res) => { timer = setTimeout(() => res(null), Math.max(0, left)); });
+    const c = await Promise.race([p, late]);
+    clearTimeout(timer);
+    if (c) {
+      if (this.pendingCompile === p) { this.ruleset = c.runtime; this.pendingCompile = null; }
+    } else if (this.pendingCompile === p && !this.pendingQuickApplied) {
+      // the LLM is too slow for this event's deadline: use the parser's reading until it answers
+      this.ruleset = prepareRuleset(this.pendingRs, quickRuleset(this.pendingRs).rules);
+      this.pendingQuickApplied = true;
+      console.error(`session ${this.id}: compile slower than ${COMPILE_WAIT_MS} ms, using parser reading meanwhile`);
+    }
   }
 
   /** start using a ruleset; compilation may still be running (its answer is always the plain ACK) */
-  setPendingRuleset(compilePromise, seq, version) {
+  setPendingRuleset(compilePromise, seq, version, rs) {
+    this.pendingRs = rs;
+    this.pendingQuickApplied = false;
     const p = compilePromise.then((c) => {
       this.rulesetHistory.push({ seq, version, ok: c.ok, diag: c.diag });
       if (this.pendingCompile === p) { this.ruleset = c.runtime; this.pendingCompile = null; }
@@ -186,7 +201,7 @@ class Session {
     const ev = slot.ev;
     const entry = { seq: ev.seq, type: ev.type, t: parseTs(ev.ts), ev };
     if (ev.type === 'RULES_UPDATE') {
-      this.setPendingRuleset(slot.compile, ev.seq, ev.rules.version);
+      this.setPendingRuleset(slot.compile, ev.seq, ev.rules.version, ev.rules);
       this.history.push({ seq: ev.seq, type: ev.type, t: entry.t, ev: { type: ev.type, ts: ev.ts } });
       this.processed.set(ev.seq, { type: ev.type });
       return ok(ACK());
@@ -347,7 +362,7 @@ async function decide(ev) {
     sessions.set(ev.session_id, s);
     const slot = s.newSlot(ev, key);
     s.nextSeq = 2;
-    s.setPendingRuleset(compileToRuntime(ev.config.rules, { session: s.id, seq: 1 }), 1, ev.config.rules.version);
+    s.setPendingRuleset(compileToRuntime(ev.config.rules, { session: s.id, seq: 1 }), 1, ev.config.rules.version, ev.config.rules);
     s.history.push({ seq: 1, type: ev.type, t: parseTs(ev.ts), ev: { type: ev.type, ts: ev.ts } });
     s.processed.set(1, { type: ev.type });
     slot.status = 'done';

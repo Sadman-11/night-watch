@@ -6,7 +6,7 @@ services:
     healthCheckPath: /health
     autoDeploy: false
     envVars:
-      - key: GEMINI_API_KEY
-        sync: false      # set in the dashboard (optional)
+      - key: POLLINATIONS_API_KEY
+        sync: false      # set in the dashboard (LLM fallback)
       - key: TRACK_TOKEN
         sync: false      # secret for GET /track/sessions?token=...

@@ -7,8 +7,10 @@
  *   POLLINATIONS_MODEL    default inception/mercury-3 (141/141 on our suites, p50 4.2 s; see scripts/llm-bench.js)
  *   GEMINI_API_KEY        enables Google Gemini (used if no Pollinations key)
  *   GEMINI_MODEL          default "gemini-2.5-flash"
- *   LLM_TIMEOUT_MS        default 6000 (compilation runs in the background; the first money event
- *                         after a new ruleset waits for it and must still answer within 8 s)
+ *   LLM_TIMEOUT_MS        default 12000. Compilation runs in the background; an event waits for it at most
+ *                         COMPILE_WAIT_MS (engine) and otherwise uses the parser's reading until the LLM answers.
+ *   POLLINATIONS_FALLBACK_MODEL  default google/gemini-4-hydrogen (45/45, other upstream); '' disables
+ *   LLM_HEDGE_MS          default 4500: start the fallback if the primary has not answered by then
  */
 const { FEATURES, BUILTINS } = require('../features');
 
@@ -17,7 +19,10 @@ const GEM_KEY = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
 const PROVIDER = POLL_KEY ? 'pollinations' : GEM_KEY ? 'gemini' : 'none';
 let MODEL = PROVIDER === 'pollinations' ? (process.env.POLLINATIONS_MODEL || 'inception/mercury-3')
   : (process.env.GEMINI_MODEL || 'gemini-2.5-flash');
-const TIMEOUT = +(process.env.LLM_TIMEOUT_MS || 6000);
+const TIMEOUT = +(process.env.LLM_TIMEOUT_MS || 12000);
+// fail-over model on another upstream: started at once if the primary errors, or after HEDGE_MS if it is slow
+const FALLBACK = PROVIDER === 'pollinations' ? (process.env.POLLINATIONS_FALLBACK_MODEL ?? 'google/gemini-4-hydrogen') : '';
+const HEDGE_MS = +(process.env.LLM_HEDGE_MS || 4500);
 
 const EVENT_FIELDS = [
   'event.type', 'event.amount', 'event.account_id', 'event.customer.id', 'event.customer.segment', 'event.customer.age_band',
@@ -97,9 +102,10 @@ async function callGemini(text, signal) {
   return c && c.content && c.content.parts ? c.content.parts.map((p) => p.text || '').join('') : '';
 }
 
-async function callPollinations(text, signal, model) {
+async function callPollinations(text, signal, model, seed) {
   const body = {
     model: model || MODEL,
+    seed,
     messages: [{ role: 'system', content: prompt() }, { role: 'user', content: text }],
   };
   if (!/^anthropic\/|^meta\/muse/.test(body.model)) body.response_format = { type: 'json_object' };
@@ -121,30 +127,58 @@ function extractJson(out) {
   return a >= 0 && b > a ? JSON.parse(t.slice(a, b + 1)) : null;
 }
 
-/** opts: { model, timeoutMs } (used by the benchmark) */
+function toRule(out) {
+  const r = extractJson(out);
+  if (!r || !validCond(r.when) || !r.then || !['APPROVE', 'HOLD', 'DECLINE'].includes(r.then.decision)) return null;
+  return {
+    when: r.when,
+    then: { decision: r.then.decision, reason: typeof r.then.reason === 'string' ? r.then.reason : 'NONE', freeze: r.then.decision === 'DECLINE' && r.then.freeze === true },
+    stop: r.stop === true,
+  };
+}
+
+/** opts: { model, timeoutMs, fallback } (the benchmark passes fallback: '' to test one model) */
 async function llmCompile(text, opts = {}) {
   if (PROVIDER === 'none') return null;
   const model = opts.model || MODEL;
+  const fallback = opts.fallback !== undefined ? opts.fallback : FALLBACK;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs || TIMEOUT);
-  let out = '';
-  try {
-    out = PROVIDER === 'pollinations' ? await callPollinations(text, ctrl.signal, model) : await callGemini(text, ctrl.signal);
-    const r = extractJson(out);
-    if (!r || !validCond(r.when) || !r.then || !['APPROVE', 'HOLD', 'DECLINE'].includes(r.then.decision)) {
-      console.error(`llm ${PROVIDER}/${model}: invalid rule JSON: ${String(out).slice(0, 300)}`);
+  const one = async (m) => {
+    let out = '';
+    try {
+      out = PROVIDER === 'pollinations' ? await callPollinations(text, ctrl.signal, m, 7) : await callGemini(text, ctrl.signal);
+      const r = toRule(out);
+      if (!r) console.error(`llm ${PROVIDER}/${m}: invalid rule JSON: ${String(out).slice(0, 300)}`);
+      return r;
+    } catch (e) {
+      if (!(ctrl.signal.aborted && ctrl.signal.reason === 'done')) {
+        console.error(`llm ${PROVIDER}/${m}: ${e && e.name === 'AbortError' ? 'timeout' : (e && e.message)}`);
+      }
       return null;
     }
-    return {
-      when: r.when,
-      then: { decision: r.then.decision, reason: typeof r.then.reason === 'string' ? r.then.reason : 'NONE', freeze: r.then.decision === 'DECLINE' && r.then.freeze === true },
-      stop: r.stop === true,
-    };
-  } catch (e) {
-    console.error(`llm ${PROVIDER}/${model}: ${e && e.name === 'AbortError' ? 'timeout' : (e && e.message)}`);
-    return null;
+  };
+  let hedgeTimer;
+  try {
+    return await new Promise((resolve) => {
+      let running = 0, fbStarted = !fallback, done = false;
+      const finish = (x) => { if (!done) { done = true; resolve(x); } };
+      const launch = (m) => {
+        running++;
+        one(m).then((x) => {
+          running--;
+          if (x) finish(x);
+          else if (!fbStarted) { fbStarted = true; launch(fallback); }
+          else if (running === 0) finish(null);
+        });
+      };
+      launch(model);
+      if (fallback) hedgeTimer = setTimeout(() => { if (!fbStarted && !done) { fbStarted = true; launch(fallback); } }, HEDGE_MS);
+    });
   } finally {
     clearTimeout(timer);
+    clearTimeout(hedgeTimer);
+    ctrl.abort('done'); // cancel whatever is still running
   }
 }
 
